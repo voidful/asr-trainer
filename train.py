@@ -1,46 +1,61 @@
+import csv
 import inspect
 import random
 import sys
 
-import nlp2
-from datasets import load_dataset, Audio
-from transformers import Seq2SeqTrainer
-from transformers import Trainer
-from transformers import TrainingArguments, Seq2SeqTrainingArguments
-from transformers import Wav2Vec2CTCTokenizer
-from transformers import Wav2Vec2FeatureExtractor
-from transformers import Wav2Vec2Processor
-from transformers import WhisperFeatureExtractor
-from transformers import WhisperForConditionalGeneration
-from transformers import WhisperProcessor
-
 from module.args import parse_args
-from module.data_processing import encode_dataset, DataCollatorCTCWithPadding, prepare_dataset_hf, \
-    prepare_dataset_custom, DataCollatorSpeechSeq2SeqWithPadding
-from module.g2p import G2P
-from module.metric import cer_cal, wer_cal
-from module.model import Wav2Vec2ForCTC
-from module.utility import FreezingCallback
 
 
 def main(arg=None):
     input_arg, other_arg = parse_args(sys.argv[1:]) if arg is None else parse_args(arg)
+    if input_arg['check_data'] or 'custom_set_train' in input_arg or 'custom_set_test' in input_arg:
+        from module.local_audio import local_splits
+        try:
+            train_rows, test_rows = local_splits(input_arg)
+        except (ValueError, OSError, csv.Error) as exc:
+            raise SystemExit(f"Invalid local data: {exc}") from exc
+        if input_arg['check_data']:
+            return
+    elif 'train_set' not in input_arg:
+        raise SystemExit("Specify --custom_set_train or --train_set")
+
+    import nlp2
+    from datasets import load_dataset, Audio, Dataset
+    import torch
+    from transformers import Seq2SeqTrainer
+    from transformers import Trainer
+    from transformers import TrainingArguments, Seq2SeqTrainingArguments
+    from transformers import Wav2Vec2CTCTokenizer
+    from transformers import Wav2Vec2FeatureExtractor
+    from transformers import Wav2Vec2Processor
+    from transformers import WhisperFeatureExtractor
+    from transformers import WhisperForConditionalGeneration
+    from transformers import WhisperProcessor
+
+    from module.data_processing import encode_dataset, DataCollatorCTCWithPadding, prepare_dataset_hf, \
+        prepare_dataset_custom, DataCollatorSpeechSeq2SeqWithPadding
+    from module.g2p import G2P
+    from module.metric import cer_cal, wer_cal
+    from module.model import Wav2Vec2ForCTC
+    from module.utility import FreezingCallback
+
     print("input_arg", input_arg)
     repo_name = f"{input_arg['model_config']}-{input_arg['custom_set_train'] if 'custom_set_train' in input_arg else input_arg['train_subset']}"
     repo_name = repo_name.replace("/", "_")
 
+    auth_kwargs = {"token": True} if input_arg['use_auth_token'] else {}
     if 'openai/whisper' in input_arg['model_config']:
         feature_extractor = WhisperFeatureExtractor.from_pretrained(input_arg['model_config'])
         processor = WhisperProcessor.from_pretrained(input_arg['model_config'], task="transcribe")
         processor.save_pretrained(repo_name)
-        model = WhisperForConditionalGeneration.from_pretrained("openai/whisper-small")
+        model = WhisperForConditionalGeneration.from_pretrained(input_arg['model_config'])
         model.config.forced_decoder_ids = None
         model.config.suppress_tokens = []
         audio_feature_key = inspect.getfullargspec(model.forward).args[1]
         data_collator = DataCollatorSpeechSeq2SeqWithPadding(processor=processor, audio_feature_key=audio_feature_key)
     else:
         tokenizer = Wav2Vec2CTCTokenizer.from_pretrained(input_arg['tokenize_config'],
-                                                         use_auth_token=input_arg['use_auth_token'])
+                                                         **auth_kwargs)
         feature_extractor = Wav2Vec2FeatureExtractor(feature_size=1, sampling_rate=16000, padding_value=0.0,
                                                      do_normalize=True,
                                                      return_attention_mask=True)
@@ -58,7 +73,7 @@ def main(arg=None):
             ctc_loss_reduction="mean",
             pad_token_id=processor.tokenizer.pad_token_id,
             vocab_size=len(processor.tokenizer),
-            use_auth_token=input_arg['use_auth_token'],
+            **auth_kwargs,
             ignore_mismatched_sizes=True
         )
         audio_feature_key = inspect.getfullargspec(model.forward).args[1]
@@ -67,29 +82,21 @@ def main(arg=None):
 
     # data set
     if 'custom_set_train' in input_arg:
-        dataset = load_dataset('csv', data_files=input_arg['custom_set_train'], cache_dir=input_arg['cache_dir'])
-        dataset = dataset.filter(lambda e: nlp2.is_file_exist(e['path']))
-        if 'custom_set_test' in input_arg:
-            dataset_test = load_dataset('csv', data_files=input_arg['custom_set_test'],
-                                        cache_dir=input_arg['cache_dir'])
-            dataset_test = dataset_test.filter(lambda e: nlp2.is_file_exist(e['path']))
-            data_test = dataset_test['train']
-        else:
-            dataset = dataset['train'].train_test_split(test_size=0.1)
-            data_test = dataset['test']
+        def preprocess(rows):
+            data = Dataset.from_dict({key: [r[key] for r in rows] for key in ("path", "text")})
+            return data.map(prepare_dataset_custom, num_proc=min(len(rows), input_arg["num_proc"]),
+                            fn_kwargs={"audio_feature_key": audio_feature_key,
+                                       "feature_extractor": feature_extractor})
 
-        data_train = dataset['train']
-        data_train = data_train.map(prepare_dataset_custom, num_proc=input_arg["num_proc"],
-                                    fn_kwargs={'audio_feature_key': audio_feature_key})
-        data_test = data_test.map(prepare_dataset_custom, num_proc=input_arg["num_proc"],
-                                  fn_kwargs={'audio_feature_key': audio_feature_key})
+        data_train = preprocess(train_rows)
+        data_test = preprocess(test_rows)
     elif 'train_set' in input_arg:
         data_train = load_dataset(input_arg['train_set'], input_arg['train_subset'],
-                                  split=input_arg['train_split'], use_auth_token=input_arg['use_auth_token'])
+                                  split=input_arg['train_split'], **auth_kwargs)
         data_test = load_dataset(input_arg.get('test_set', input_arg['train_set']),
                                  input_arg['test_subset'] if 'test_subset' in input_arg else input_arg['train_subset'],
                                  split=input_arg['test_split'],
-                                 use_auth_token=input_arg['use_auth_token'])
+                                 **auth_kwargs)
         try:
             data_train = data_train.remove_columns(
                 ["accent", "age", "client_id", "down_votes", "gender", "locale", "segment", "up_votes"])
@@ -183,14 +190,12 @@ def main(arg=None):
     print("finalize dataset")
     print("data train", data_train)
     print("data test", data_test)
-    print("train labels", data_train[0]['labels'])
-    print("test labels", data_test[0]['labels'])
+    if not len(data_train) or not len(data_test):
+        raise ValueError("No examples left in a split after filtering")
 
     if input_arg.get('sweep_split_shard', False):
         shuffled_dataset = data_train.shuffle(seed=42)
         data_train = shuffled_dataset.shard(num_shards=input_arg.get('sweep_split_shard'), index=0)
-        data_train = data_train.shard(num_shards=input_arg.get('sweep_split_shard'), index=0)
-        data_test = data_train
 
     if 'openai/whisper' in input_arg['model_config']:
         trainer_class = Seq2SeqTrainer
@@ -200,32 +205,38 @@ def main(arg=None):
         trainer_aug_class = TrainingArguments
         model.gradient_checkpointing_enable()
 
+    parameters = inspect.signature(trainer_aug_class).parameters
+    strategy = "steps" if input_arg.get("eval_steps") else "epoch"
+    options = {"eval_strategy" if "eval_strategy" in parameters else "evaluation_strategy": strategy}
+    if "group_by_length" in parameters:
+        options["group_by_length"] = input_arg["group_by_length"]
+    elif input_arg["group_by_length"]:
+        options["train_sampling_strategy"] = "group_by_length"
+    if "overwrite_output_dir" in parameters:
+        options["overwrite_output_dir"] = input_arg["overwrite_output_dir"]
     training_args = trainer_aug_class(
         output_dir=input_arg.get("output_dir", repo_name),
         length_column_name="lengths",
-        group_by_length=input_arg["group_by_length"],
+        **options,
         per_device_train_batch_size=int(input_arg['batch']),
         per_device_eval_batch_size=int(input_arg['batch']),
         gradient_accumulation_steps=int(input_arg['grad_accum']),
         eval_accumulation_steps=int(input_arg['grad_accum']),
-        evaluation_strategy="epoch",
-        save_strategy="epoch",
+        save_strategy=strategy,
         save_steps=input_arg.get('eval_steps', 400),
         eval_steps=input_arg.get('eval_steps', 400),
         ddp_find_unused_parameters=True,
-        resume_from_checkpoint=input_arg.get("checkpoint", False),
-        overwrite_output_dir=input_arg.get("overwrite_output_dir", False),
         load_best_model_at_end=True,
         greater_is_better=False,
         metric_for_best_model='cer',
         num_train_epochs=input_arg.get('epoch', 60),
-        fp16=True,
+        fp16=torch.cuda.is_available(),
         logging_steps=input_arg.get('logging_steps', 10),
         learning_rate=input_arg.get('learning_rate', 2.34e-4),
         warmup_steps=input_arg.get('warmup_steps', 100),
         save_total_limit=input_arg.get('save_total_limit', 5),
         push_to_hub=False,
-        report_to="all"
+        report_to=input_arg.get("report_to", "none" if "custom_set_train" in input_arg else "all")
     )
     if 'openai/whisper' in input_arg['model_config']:
         training_args.predict_with_generate = True
@@ -247,11 +258,12 @@ def main(arg=None):
         random.shuffle(pred_result)
         print("pred_result")
         print("=================================")
-        for i in range(10):
-            print(pred_result[i])
+        for item in pred_result[:10]:
+            print(item)
         print("=================================")
         return {"cer": cer, "wer": wer}
 
+    processor_key = "processing_class" if "processing_class" in inspect.signature(trainer_class).parameters else "tokenizer"
     trainer = trainer_class(
         model=model,
         data_collator=data_collator,
@@ -259,7 +271,7 @@ def main(arg=None):
         compute_metrics=compute_metrics,
         train_dataset=data_train,
         eval_dataset=data_test,
-        tokenizer=processor.feature_extractor,
+        **{processor_key: processor.feature_extractor},
     )
 
     if not input_arg.get('only_eval', False):

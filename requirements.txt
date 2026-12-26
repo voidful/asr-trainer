@@ -12,3 +12,8 @@ nlp2
 # Eric missed?
 phonemizer
 pyctcdecode
+
+soundfile
+scipy
+numpy
+accelerate

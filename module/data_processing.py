@@ -2,7 +2,7 @@ from dataclasses import dataclass
 from typing import Dict, List, Union, Any
 
 import torch
-import torchaudio
+from .local_audio import RATE, load_audio
 from transformers import Wav2Vec2Processor
 
 
@@ -28,7 +28,7 @@ def encode_dataset(batch, processor, phonemize=False, backend=None, separator=No
 def prepare_dataset_hf(batch, processor, audio_feature_key):
     audio = batch["audio"]
     batch[audio_feature_key] = processor(audio["array"], sampling_rate=audio["sampling_rate"]).get(audio_feature_key)[0]
-    batch["lengths"] = len(batch[audio_feature_key])
+    batch["lengths"] = len(audio["array"])
     if 'sentence' in batch:
         batch["labels"] = batch["sentence"]
     else:
@@ -36,40 +36,22 @@ def prepare_dataset_hf(batch, processor, audio_feature_key):
     return batch
 
 
-def prepare_dataset_custom(batch, audio_feature_key):
-    path = batch["path"]
-    speech, sampling_rate = torchaudio.load(path)
-    if sampling_rate != '16_000' or sampling_rate != '16000':
-        resampler = torchaudio.transforms.Resample(orig_freq=sampling_rate, new_freq=16_000)
-        batch[audio_feature_key] = resampler.forward(speech.squeeze(0)).numpy()
+def prepare_dataset_custom(batch, audio_feature_key, feature_extractor=None):
+    samples = load_audio(batch["path"])
+    batch["lengths"] = len(samples)
+    if feature_extractor is None:
+        if audio_feature_key != "input_values":
+            raise ValueError("A feature extractor is required for " + audio_feature_key)
+        batch[audio_feature_key] = samples
     else:
-        batch[audio_feature_key] = speech.squeeze(0).numpy()
-    batch["lengths"] = len(batch[audio_feature_key])
-    if 'sentence' in batch:
-        batch["labels"] = batch["sentence"]
-    else:
-        batch["labels"] = batch["text"]
+        processed = feature_extractor(samples, sampling_rate=RATE)
+        batch[audio_feature_key] = processed[audio_feature_key][0]
+    batch["labels"] = batch["sentence"] if "sentence" in batch else batch["text"]
     return batch
 
 
 def prepare_dataset_whisper(batch, feature_extractor, audio_feature_key):
-    path = batch["path"]
-    speech, sampling_rate = torchaudio.load(path)
-    if sampling_rate != "16_000" or sampling_rate != "16000":
-        resampler = torchaudio.transforms.Resample(orig_freq=sampling_rate, new_freq=16_000)
-        batch[audio_feature_key] = resampler.forward(speech.squeeze(0)).numpy()
-    else:
-        batch[audio_feature_key] = speech.squeeze(0).numpy()
-    # compute log-Mel input features from input audio array
-    batch[audio_feature_key] = feature_extractor(batch[audio_feature_key], sampling_rate=16000).input_features[0]
-    batch["lengths"] = len(batch[audio_feature_key])
-    # # encode target text to label ids
-    # batch["labels"] = tokenizer(batch["sentence"]).input_ids
-    if "sentence" in batch:
-        batch["labels"] = batch["sentence"]
-    else:
-        batch["labels"] = batch["text"]
-    return batch
+    return prepare_dataset_custom(batch, audio_feature_key, feature_extractor)
 
 
 @dataclass
@@ -89,12 +71,9 @@ class DataCollatorCTCWithPadding:
             padding=self.padding,
             return_tensors="pt",
         )
-        with self.processor.as_target_processor():
-            labels_batch = self.processor.pad(
-                label_features,
-                padding=self.padding,
-                return_tensors="pt",
-            )
+        labels_batch = self.processor.tokenizer.pad(
+            label_features, padding=self.padding, return_tensors="pt"
+        )
 
         # replace padding with -100 to ignore loss correctly
         labels = labels_batch["input_ids"].masked_fill(labels_batch.attention_mask.ne(1), -100)

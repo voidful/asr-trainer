@@ -3,7 +3,9 @@ import argparse
 
 def parse_args(args):
     parser = argparse.ArgumentParser()
-    parser.add_argument("--custom_set_train", type=str)
+    parser.add_argument("--custom_set_train", "--custom_set", help="Training CSV with path,text columns")
+    parser.add_argument("--report_to", help="Trainer integration, defaults to none for local CSVs")
+    parser.add_argument("--check_data", action="store_true", help="Decode and check CSVs locally, then exit")
     parser.add_argument("--custom_set_test", type=str)
     parser.add_argument("--cache_dir", type=str, default='./.cache')
     parser.add_argument("--train_set", type=str)
@@ -18,7 +20,7 @@ def parse_args(args):
     parser.add_argument("--epoch", type=int)
     parser.add_argument("--batch", type=int, default=8)
     parser.add_argument("--logging_steps", type=int)
-    parser.add_argument("--eval_steps", type=int)
+    parser.add_argument("--eval_steps", "--eval_step", type=int)
     parser.add_argument("--phoneme", choices=["espeak", "g2p"])
     parser.add_argument("--output_dir", type=str)
     parser.add_argument("--checkpoint", type=str)
