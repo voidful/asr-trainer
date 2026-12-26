@@ -25,6 +25,19 @@ class LocalPairTest(unittest.TestCase):
         with self.file.open("w", encoding="utf-8-sig", newline="") as f:
             csv.writer(f).writerows([["path", header]] + rows)
 
+    def test_diagnostics_point_to_the_affected_clip(self):
+        import contextlib
+        import io
+
+        sf.write(self.root / "short.wav", np.ones(8000) * .1, 8000)
+        self.write([[self.audio.name, "silent"], ["short.wav", "short"]])
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            found = read_pairs(self.file, max_seconds=15, decode=True)
+        self.assertEqual(len(found), 1)
+        self.assertIn("資料.csv:2: 一,二.wav: silent recording", err.getvalue())
+        self.assertIn("資料.csv:3: short.wav: excluded 1.0000s", err.getvalue())
+
     def test_preview_one_file(self):
         main(["--custom_set_train", str(self.file), "--check_data"])
         self.assertEqual(read_pairs(self.file)[0]["text"], "00123")

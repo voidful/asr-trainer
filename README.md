@@ -59,6 +59,10 @@ recording gives a preview with `train=1 test=0`. The loader also accepts
 `path,sentence`. It mixes channels to mono and resamples to 16 kHz.
 With `--max_input_length_in_sec 15`, only recordings strictly between 1
 and 15 seconds are kept.
+The preview lists excluded recordings with their CSV line, filename and
+duration on stderr. It also warns if every sample after mono conversion
+is zero. Silence alone does not discard a recording. Check the transcript
+and listen to the clip before using it for training.
 
 ### Fine-tune on local recordings
 
