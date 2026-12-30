@@ -5,6 +5,8 @@ script modify from https://huggingface.co/blog/fine-tune-xlsr-wav2vec2
 - fix large memory usage during eval metric calculation
 - add cer and wer for evaluation
 
+[Dependencies](requirements.txt) · [Tests](tests) · [Training script](train.py) · [Evaluation](eval.ipynb)
+
 ## install requirement
 
 `pip install -r requirements.txt`
